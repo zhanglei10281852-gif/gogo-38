@@ -53,7 +53,7 @@ func (s *Store) AppendJSONL(name string, value any) error {
 	if err := rejectNonRegularDestination(path); err != nil {
 		return fmt.Errorf("append JSONL %q: %w", name, err)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("append JSONL %q: open: %w", name, err)
 	}
@@ -80,7 +80,18 @@ func (s *Store) AppendJSONL(name string, value any) error {
 	if !openedInfo.Mode().IsRegular() {
 		return fmt.Errorf("append JSONL %q: destination is not a regular file", name)
 	}
-	if openedInfo.Size() > s.maxJSONLBytes-int64(len(encoded)) {
+	appendBytes := int64(len(encoded))
+	if openedInfo.Size() > 0 {
+		var finalByte [1]byte
+		if _, err := file.ReadAt(finalByte[:], openedInfo.Size()-1); err != nil {
+			return fmt.Errorf("append JSONL %q: inspect final byte: %w", name, err)
+		}
+		if finalByte[0] != '\n' {
+			encoded = append([]byte{'\n'}, encoded...)
+			appendBytes++
+		}
+	}
+	if openedInfo.Size() > s.maxJSONLBytes-appendBytes {
 		return fmt.Errorf("append JSONL %q: resulting file exceeds limit %d", name, s.maxJSONLBytes)
 	}
 	if err := writeAll(file, encoded); err != nil {
