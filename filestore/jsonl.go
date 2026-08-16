@@ -53,7 +53,9 @@ func (s *Store) AppendJSONL(name string, value any) error {
 	if err := rejectNonRegularDestination(path); err != nil {
 		return fmt.Errorf("append JSONL %q: %w", name, err)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	// O_RDWR rather than O_WRONLY so the trailing byte can be inspected on the
+	// same verified handle; O_APPEND still routes every write atomically to end.
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("append JSONL %q: open: %w", name, err)
 	}
@@ -80,10 +82,26 @@ func (s *Store) AppendJSONL(name string, value any) error {
 	if !openedInfo.Mode().IsRegular() {
 		return fmt.Errorf("append JSONL %q: destination is not a regular file", name)
 	}
-	if openedInfo.Size() > s.maxJSONLBytes-int64(len(encoded)) {
+	// A prior record may have been written without a trailing newline. Reading
+	// tolerates the missing terminator, but appending directly would fuse two
+	// JSON values onto one line and make the file unreadable. When existing
+	// content is non-empty and lacks a trailing newline, restore the record
+	// boundary first. The separator is counted toward the size limit so the
+	// file stays readable after the append.
+	payload := encoded
+	if openedInfo.Size() > 0 {
+		var last [1]byte
+		if _, err := file.ReadAt(last[:], openedInfo.Size()-1); err != nil {
+			return fmt.Errorf("append JSONL %q: inspect trailing byte: %w", name, err)
+		}
+		if last[0] != '\n' {
+			payload = append([]byte{'\n'}, encoded...)
+		}
+	}
+	if openedInfo.Size()+int64(len(payload)) > s.maxJSONLBytes {
 		return fmt.Errorf("append JSONL %q: resulting file exceeds limit %d", name, s.maxJSONLBytes)
 	}
-	if err := writeAll(file, encoded); err != nil {
+	if err := writeAll(file, payload); err != nil {
 		return fmt.Errorf("append JSONL %q: write: %w", name, err)
 	}
 	if err := file.Sync(); err != nil {
